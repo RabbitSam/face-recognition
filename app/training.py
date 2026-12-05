@@ -1,4 +1,5 @@
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,12 +27,15 @@ class TrainingConfig:
     batch_size: int = 64
     weight_decay: float = 1e-4
     learning_rate_decay: float = 0.98
-    landmark_noise_ratio: float = 0.1                       # paper: 0.5 for FERPlus, 0.10 for RAF-DB
+    landmark_noise_ratio: float = 0.1                           # paper: 0.5 for FERPlus, 0.10 for RAF-DB
     random_erasing_scale: tuple[float, float] = (0.05, 0.05)    # RAF-DB: (0.02, 0.1)
-    sam_rho: float = 0.05                                   # not given in the excerpt
-    new_layer_lr_multiplier: float = 1.0                    # raise to 10-20 if the loss barely moves
-    use_balanced_sampling: bool = False                     # the paper keeps the imbalance for FERPlus/RAF-DB
-    num_workers: int = 4
+    sam_rho: float = 0.05                                       # not given in the excerpt
+    sam_start_epoch: int = 150                                  # plain Adam before this epoch, SAM after. 10**9 = Adam only
+    new_layer_lr_multiplier: float = 1.0                        # raise to 10-20 if the loss barely moves
+    use_balanced_sampling: bool = False                         # the paper keeps the imbalance for FERPlus/RAF-DB
+    use_mixed_precision: bool = True                            # bfloat16, needs an RTX 30-series GPU or newer
+    evaluate_every_epochs: int = 1                              # raise to 2 or 3 to validate less often
+    num_workers: int = 6
     log_every_steps: int = 20
 
 
@@ -89,38 +93,48 @@ def build_loaders(config: TrainingConfig) -> tuple[DataLoader, DataLoader, DataL
         sample_weights: list[float] = [1.0 / class_counts[label] for label in train_dataset.targets]
         sampler = WeightedRandomSampler(sample_weights, num_samples=len(train_dataset), replacement=True)
 
+    workers: int = config.num_workers
     train_loader = DataLoader(
         train_dataset, batch_size=config.batch_size, shuffle=sampler is None, sampler=sampler,
-        num_workers=config.num_workers, drop_last=True, persistent_workers=config.num_workers > 0,
+        num_workers=workers, drop_last=True, pin_memory=True,
+        persistent_workers=workers > 0, prefetch_factor=4 if workers > 0 else None,
     )
-    validation_loader = DataLoader(validation_dataset, batch_size=config.batch_size, num_workers=config.num_workers)
-    test_loader = DataLoader(test_dataset, batch_size=config.batch_size, num_workers=config.num_workers)
+    evaluation_settings = dict(batch_size=config.batch_size, num_workers=workers, pin_memory=True,
+                               persistent_workers=workers > 0)
+    validation_loader = DataLoader(validation_dataset, **evaluation_settings)
+    test_loader = DataLoader(test_dataset, **evaluation_settings)
     return train_loader, validation_loader, test_loader, train_dataset.classes
 
 
 # ---------------- Train / evaluate ----------------
 def train_one_epoch(
     model: NKF, loader: DataLoader, optimizer: SAM, criterion: nn.Module,
-    device: torch.device, log_every_steps: int,
+    device: torch.device, log_every_steps: int, use_sam: bool, use_mixed_precision: bool,
 ) -> tuple[float, float]:
     model.train()
     total_loss: float = 0.0
     correct_predictions: int = 0
     samples_seen: int = 0
+    autocast_enabled: bool = use_mixed_precision and device.type == "cuda"
 
     for step, (image_batch, label_batch) in enumerate(loader):
-        image_batch, label_batch = image_batch.to(device), label_batch.to(device)
+        image_batch = image_batch.to(device, non_blocking=True)
+        label_batch = label_batch.to(device, non_blocking=True)
 
-        # SAM pass 1: gradient at the current weights, then nudge the weights uphill
-        logits, _, _ = model(image_batch)
-        loss: Tensor = criterion(logits, label_batch)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
+            logits, _, _ = model(image_batch)
+        loss: Tensor = criterion(logits.float(), label_batch)
         loss.backward()
-        optimizer.first_step(zero_grad=True)
 
-        # SAM pass 2: gradient at the nudged weights, then the real update
-        second_logits, _, _ = model(image_batch)
-        criterion(second_logits, label_batch).backward()
-        optimizer.second_step(zero_grad=True)
+        if use_sam:
+            optimizer.first_step(zero_grad=True)                       # nudge the weights uphill
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
+                second_logits, _, _ = model(image_batch)
+            criterion(second_logits.float(), label_batch).backward()
+            optimizer.second_step(zero_grad=True)                      # real update from the nudged point
+        else:
+            optimizer.base_optimizer.step()                            # plain Adam step
+            optimizer.zero_grad()
 
         total_loss += loss.item() * image_batch.size(0)
         correct_predictions += (logits.argmax(dim=1) == label_batch).sum().item()
@@ -132,23 +146,36 @@ def train_one_epoch(
 
 
 @torch.no_grad()
-def evaluate(model: NKF, loader: DataLoader, device: torch.device, num_classes: int) -> tuple[float, list[float]]:
+def evaluate(
+    model: NKF, loader: DataLoader, device: torch.device, num_classes: int, use_mixed_precision: bool,
+) -> tuple[float, list[float]]:
     model.eval()
     correct_per_class: Tensor = torch.zeros(num_classes)
     total_per_class: Tensor = torch.zeros(num_classes)
+    autocast_enabled: bool = use_mixed_precision and device.type == "cuda"
+
     for image_batch, label_batch in loader:
-        predictions: Tensor = model(image_batch.to(device))[0].argmax(dim=1).cpu()
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
+            logits: Tensor = model(image_batch.to(device, non_blocking=True))[0]
+        predictions: Tensor = logits.argmax(dim=1).cpu()
         for label, prediction in zip(label_batch, predictions):
             total_per_class[label] += 1
             correct_per_class[label] += int(label == prediction)
+
     overall_accuracy: float = (correct_per_class.sum() / total_per_class.sum()).item()
-    return overall_accuracy, (correct_per_class / total_per_class.clamp(min=1)).tolist()
+    per_class_accuracy: list[float] = (correct_per_class / total_per_class.clamp(min=1)).tolist()
+    return overall_accuracy, per_class_accuracy
 
 
+# ---------------- Main ----------------
 def main() -> None:
     config = TrainingConfig()
     epochs: int = 3 if TRIAL_RUN else config.epochs
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    torch.backends.cudnn.benchmark = True                  # picks the fastest convolution algorithms
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
 
     train_loader, validation_loader, test_loader, class_names = build_loaders(config)
     num_classes: int = len(class_names)
@@ -178,27 +205,42 @@ def main() -> None:
 
     history: dict[str, list[float]] = {"train_loss": [], "train_accuracy": [], "validation_accuracy": []}
     best_validation_accuracy: float = 0.0
+    last_validation_accuracy: float = 0.0
 
     for epoch in range(epochs):
+        use_sam: bool = epoch >= config.sam_start_epoch
+        if epoch == config.sam_start_epoch:
+            print("switching on SAM from this epoch")
+
+        epoch_start: float = time.time()
         train_loss, train_accuracy = train_one_epoch(
-            model, train_loader, optimizer, criterion, device, config.log_every_steps
+            model, train_loader, optimizer, criterion, device,
+            config.log_every_steps, use_sam, config.use_mixed_precision,
         )
-        validation_accuracy, _ = evaluate(model, validation_loader, device, num_classes)
         scheduler.step()
+
+        if (epoch + 1) % config.evaluate_every_epochs == 0 or epoch == epochs - 1:
+            last_validation_accuracy, _ = evaluate(model, validation_loader, device, num_classes, config.use_mixed_precision)
+            if last_validation_accuracy > best_validation_accuracy:
+                best_validation_accuracy = last_validation_accuracy
+                torch.save(model.state_dict(), config.checkpoint_path)
 
         history["train_loss"].append(train_loss)
         history["train_accuracy"].append(train_accuracy)
-        history["validation_accuracy"].append(validation_accuracy)
+        history["validation_accuracy"].append(last_validation_accuracy)
         Path(config.history_path).write_text(json.dumps(history))
-        print(f"epoch {epoch + 1:3d}/{epochs} | loss {train_loss:.4f} | train {train_accuracy:.4f} | val {validation_accuracy:.4f}")
 
-        if validation_accuracy > best_validation_accuracy:
-            best_validation_accuracy = validation_accuracy
-            torch.save(model.state_dict(), config.checkpoint_path)
+        print(
+            f"epoch {epoch + 1:3d}/{epochs} | {'SAM ' if use_sam else 'Adam'} | loss {train_loss:.4f} | "
+            f"train {train_accuracy:.4f} | val {last_validation_accuracy:.4f} | {time.time() - epoch_start:.0f}s"
+        )
+        if device.type == "cuda":
+            print(f"    peak GPU memory: {torch.cuda.max_memory_allocated() / 1e9:.1f} GB")
+            torch.cuda.reset_peak_memory_stats()
 
     # Report the test score once, from the best validation epoch
     model.load_state_dict(torch.load(config.checkpoint_path, map_location=device))
-    test_accuracy, per_class_accuracy = evaluate(model, test_loader, device, num_classes)
+    test_accuracy, per_class_accuracy = evaluate(model, test_loader, device, num_classes, config.use_mixed_precision)
     print(f"test accuracy: {test_accuracy:.4f}")
     for class_name, accuracy in zip(class_names, per_class_accuracy):
         print(f"  {class_name:10s} {accuracy:.3f}")

@@ -102,15 +102,22 @@ python -m app.training
 
 - Set `TRIAL_RUN = True` at the top of `app/training.py` for a 3-epoch trial run to verify
   the loss goes down before committing to the full run.
-- The full run is 200 epochs (`TrainingConfig.epochs`), batch size 64, Adam inside a
-  **SAM** (sharpness-aware minimization) wrapper, `ExponentialLR` decay.
+- The full run is 200 epochs (`TrainingConfig.epochs`), batch size 64, `ExponentialLR`
+  decay, with cudnn benchmark and TF32 matmuls enabled for speed.
+- Optimization starts with plain **Adam** and switches to **SAM**
+  (sharpness-aware minimization, `sam_rho` neighborhood) at epoch
+  `sam_start_epoch` (default 150); set `sam_start_epoch = 10**9` for Adam-only.
+- **Mixed precision**: forward passes run under `torch.autocast` with `bfloat16` when
+  `use_mixed_precision = True` (default) and a CUDA device is available — needs an
+  RTX 30-series GPU or newer. Loss is computed in float32. Set it to `False` to disable.
 - Two parameter groups: the pretrained BBN backbone at `initial_learning_rate`, and all
   new layers at `initial_learning_rate * new_layer_lr_multiplier` (raise the multiplier
   to 10–20 if the loss barely moves).
 - The FAN (face alignment network) is frozen automatically.
-- Best checkpoint (by validation accuracy) is saved to `checkpoints/best_model.pth`;
-  per-epoch metrics are appended to `history/training_history.json`; test accuracy and
-  per-class accuracy print at the end.
+- Validation runs every `evaluate_every_epochs` epochs (raise to 2–3 to validate less
+  often); the best checkpoint (by validation accuracy) is saved to
+  `checkpoints/best_model.pth`. Per-epoch metrics are appended to
+  `history/training_history.json`; test accuracy and per-class accuracy print at the end.
 
 Key knobs in `TrainingConfig` (`app/training.py`):
 
@@ -119,8 +126,12 @@ Key knobs in `TrainingConfig` (`app/training.py`):
 | `landmark_noise_ratio` | 0.1 | landmark jitter during training (paper: 0.5 for FERPlus) |
 | `random_erasing_scale` | (0.05, 0.05) | RandomErasing scale |
 | `sam_rho` | 0.05 | SAM neighborhood radius |
+| `sam_start_epoch` | 150 | epoch to switch from Adam to SAM (`10**9` = Adam only) |
+| `use_mixed_precision` | True | bfloat16 autocast on CUDA (RTX 30-series+); loss stays float32 |
+| `evaluate_every_epochs` | 1 | validate every N epochs |
 | `new_layer_lr_multiplier` | 1.0 | LR multiplier for non-backbone params |
 | `use_balanced_sampling` | False | weighted sampler for class imbalance |
+| `num_workers` | 6 | DataLoader workers (with `pin_memory` + `prefetch_factor`) |
 | `epochs` / `batch_size` | 200 / 64 | |
 
 ## 6. Visualizing training
