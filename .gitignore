@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project data & artifacts
+data/
+checkpoints/
+weights/
+figures/
+history/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.joblib
+
+# Torch / model caches
+.torch_cache/
+torch_hub/
+
+# Env / secrets
+.env
+.env.*
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs
+*.log
