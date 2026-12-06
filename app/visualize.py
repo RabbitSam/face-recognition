@@ -481,7 +481,8 @@ if __name__ == "__main__":
     plot_keypoint_tsne(collected, list(focus_landmarks.keys()), class_names)
     plot_confusion_and_per_class(collected, class_names)
     plot_prediction_gallery(model, test_dataset, device)
-    plot_gate_weights(gated_model, test_dataset, device)
+    gate_weights = collect_gate_weights(gated_model, test_loader, device)
+    plot_gate_weights(gate_weights, class_names)
 
     history_path = "history/training_history_nkf_only.json"
     gated_history_path = "history/training_history_with_gate.json"
