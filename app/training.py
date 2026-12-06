@@ -180,6 +180,8 @@ def evaluate(
         # Vectorized confusion matrix update (rows = true labels, cols = predictions)
         indices = labels * num_classes + predictions
         confusion_matrix += torch.bincount(indices, minlength=num_classes * num_classes).reshape(num_classes, num_classes)
+    
+    print("Confusion Matrix: \n", confusion_matrix, "\n")
 
     true_positives: Tensor = confusion_matrix.diag().float()
     false_positives: Tensor = confusion_matrix.sum(dim=0).float() - true_positives
