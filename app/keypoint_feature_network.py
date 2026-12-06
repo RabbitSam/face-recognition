@@ -44,6 +44,5 @@ class KeypointFeatureNetwork(nn.Module):
 
         keypoint_features: Tensor = sample_keypoint_features(global_features, sampling_points)  # (B,68,768)
         refined_features: Tensor = self.rkfa(keypoint_features)                                 # (B,68,768)
-        pooled_features: Tensor = refined_features.mean(dim=1)                                  # (B,768)
-        logits: Tensor = self.classifier(pooled_features)                                       # (B,num_classes)
+        logits: Tensor = self.classifier(refined_features)                                      # (B,num_classes)
         return logits, refined_features

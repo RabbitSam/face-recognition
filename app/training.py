@@ -23,14 +23,14 @@ class TrainingConfig:
     checkpoint_path: str = r"checkpoints/best_model.pth"          # full paths, so visualize.py finds them
     history_path: str = r"history/training_history.json"
     initial_learning_rate: float = 5e-6
-    epochs: int = 200
+    epochs: int = 40
     batch_size: int = 64
     weight_decay: float = 1e-4
     learning_rate_decay: float = 0.98
     landmark_noise_ratio: float = 0.1                           # paper: 0.5 for FERPlus, 0.10 for RAF-DB
     random_erasing_scale: tuple[float, float] = (0.05, 0.05)    # RAF-DB: (0.02, 0.1)
     sam_rho: float = 0.05                                       # not given in the excerpt
-    sam_start_epoch: int = 150                                  # plain Adam before this epoch, SAM after. 10**9 = Adam only
+    sam_start_epoch: int = 35                                  # plain Adam before this epoch, SAM after. 10**9 = Adam only
     new_layer_lr_multiplier: float = 1.0                        # raise to 10-20 if the loss barely moves
     use_balanced_sampling: bool = False                         # the paper keeps the imbalance for FERPlus/RAF-DB
     use_mixed_precision: bool = True                            # bfloat16, needs an RTX 30-series GPU or newer
