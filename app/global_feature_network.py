@@ -7,6 +7,7 @@ from torch import Tensor
 
 """
     Models imported from https://github.com/Talented-Q/POSTER_V2/tree/main
+    Both models use pretrained weights.
 """
 from lib.models.ir50 import Backbone, load_pretrained_weights
 from lib.models.mobilefacenet import MobileFaceNet

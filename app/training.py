@@ -14,14 +14,22 @@ from torchvision import datasets
 from app.augmentations import build_train_transforms, build_eval_transforms
 from app.nkf import NKF
 
+
 TRIAL_RUN: bool = False      # True: 3 epochs to check the loss goes down. False: the full run.
 
 
 @dataclass
 class TrainingConfig:
     dataset_root: str = r"data/FERPlus/images"
-    checkpoint_path: str = r"checkpoints/best_model.pth"          # full paths, so visualize.py finds them
-    history_path: str = r"history/training_history.json"
+    checkpoint_path: str = r"checkpoints/best_model_nkf_only.pth"          # full paths, so visualize.py finds them
+    history_path: str = r"history/training_history_nkf_only.json"
+
+    gated_checkpoint_path: str = r"checkpoints/best_model_with_gate.pth"
+    gated_history_path: str = r"history/training_history_with_gate.json"
+
+    use_reliability_gate: bool = False
+    gate_loss_weight: float = 0.1
+
     initial_learning_rate: float = 5e-6
     epochs: int = 40
     batch_size: int = 64
@@ -109,10 +117,11 @@ def build_loaders(config: TrainingConfig) -> tuple[DataLoader, DataLoader, DataL
 # ---------------- Train / evaluate ----------------
 def train_one_epoch(
     model: NKF, loader: DataLoader, optimizer: SAM, criterion: nn.Module,
-    device: torch.device, log_every_steps: int, use_sam: bool, use_mixed_precision: bool,
+    device: torch.device, log_every_steps: int, use_sam: bool,
+    use_mixed_precision: bool, gate_loss_weight: float,
 ) -> tuple[float, float]:
     model.train()
-    total_loss: float = 0.0
+    total_main_loss: float = 0.0
     correct_predictions: int = 0
     samples_seen: int = 0
     autocast_enabled: bool = use_mixed_precision and device.type == "cuda"
@@ -121,55 +130,84 @@ def train_one_epoch(
         image_batch = image_batch.to(device, non_blocking=True)
         label_batch = label_batch.to(device, non_blocking=True)
 
+        # Pass 1: gradient at the current weights
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
             logits, _, _ = model(image_batch)
-        loss: Tensor = criterion(logits.float(), label_batch)
-        loss.backward()
+        main_loss: Tensor = criterion(logits.float(), label_batch)
+        total_loss: Tensor = main_loss + gate_loss_weight * model.gate_loss(label_batch)   # gate_loss is 0 when the gate is off
+        total_loss.backward()
 
         if use_sam:
             optimizer.first_step(zero_grad=True)                       # nudge the weights uphill
+
+            # Pass 2: gradient at the nudged weights (a fresh forward, so the gate state is fresh too)
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
                 second_logits, _, _ = model(image_batch)
-            criterion(second_logits.float(), label_batch).backward()
+            second_total_loss: Tensor = (
+                criterion(second_logits.float(), label_batch)
+                + gate_loss_weight * model.gate_loss(label_batch)
+            )
+            second_total_loss.backward()
             optimizer.second_step(zero_grad=True)                      # real update from the nudged point
         else:
             optimizer.base_optimizer.step()                            # plain Adam step
             optimizer.zero_grad()
 
-        total_loss += loss.item() * image_batch.size(0)
+        # Log the main loss only, so runs with the gate on and off stay comparable
+        total_main_loss += main_loss.item() * image_batch.size(0)
         correct_predictions += (logits.argmax(dim=1) == label_batch).sum().item()
         samples_seen += image_batch.size(0)
         if step % log_every_steps == 0:
-            print(f"    step {step:4d}/{len(loader)} | loss {loss.item():.4f}")
+            print(f"    step {step:4d}/{len(loader)} | loss {main_loss.item():.4f}")
 
-    return total_loss / samples_seen, correct_predictions / samples_seen
+    return total_main_loss / samples_seen, correct_predictions / samples_seen
 
 
 @torch.no_grad()
 def evaluate(
     model: NKF, loader: DataLoader, device: torch.device, num_classes: int, use_mixed_precision: bool,
-) -> tuple[float, list[float]]:
+) -> tuple[float, float, list[float], float, list[float], float, list[float]]:
     model.eval()
-    correct_per_class: Tensor = torch.zeros(num_classes)
-    total_per_class: Tensor = torch.zeros(num_classes)
+    confusion_matrix: Tensor = torch.zeros((num_classes, num_classes), dtype=torch.int64)
     autocast_enabled: bool = use_mixed_precision and device.type == "cuda"
 
     for image_batch, label_batch in loader:
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
             logits: Tensor = model(image_batch.to(device, non_blocking=True))[0]
         predictions: Tensor = logits.argmax(dim=1).cpu()
-        for label, prediction in zip(label_batch, predictions):
-            total_per_class[label] += 1
-            correct_per_class[label] += int(label == prediction)
+        labels: Tensor = label_batch.cpu()
 
-    overall_accuracy: float = (correct_per_class.sum() / total_per_class.sum()).item()
-    per_class_accuracy: list[float] = (correct_per_class / total_per_class.clamp(min=1)).tolist()
-    return overall_accuracy, per_class_accuracy
+        # Vectorized confusion matrix update (rows = true labels, cols = predictions)
+        indices = labels * num_classes + predictions
+        confusion_matrix += torch.bincount(indices, minlength=num_classes * num_classes).reshape(num_classes, num_classes)
+
+    true_positives: Tensor = confusion_matrix.diag().float()
+    false_positives: Tensor = confusion_matrix.sum(dim=0).float() - true_positives
+    false_negatives: Tensor = confusion_matrix.sum(dim=1).float() - true_positives
+    total_per_class: Tensor = confusion_matrix.sum(dim=1).float()
+
+    # Micro-averaged overall metrics
+    overall_accuracy: float = (true_positives.sum() / total_per_class.sum().clamp(min=1)).item()
+
+    # Per-class metrics (note: per-class accuracy is mathematically equal to per-class recall)
+    per_class_precision: Tensor = (true_positives / (true_positives + false_positives).clamp(min=1))
+    per_class_recall: Tensor = (true_positives / (true_positives + false_negatives).clamp(min=1))
+    per_class_f1: list[float] = (2 * ((per_class_precision * per_class_recall) / (per_class_precision + per_class_recall).clamp(min=1))).tolist()
+
+    # Macro-averaged overall precision and recall (averages the per-class scores)
+    overall_precision: float = (per_class_precision.sum().float() / num_classes).item()
+    overall_recall: float = (per_class_recall.sum().float() / num_classes).item()   
+    overall_f1: float = 2 * ((overall_precision * overall_recall) / (overall_precision + overall_recall))
+
+    return overall_accuracy, overall_precision, per_class_precision.tolist(), overall_recall, per_class_recall.tolist(), overall_f1, per_class_f1
 
 
 # ---------------- Main ----------------
 def main() -> None:
     config = TrainingConfig()
+    checkpoint_path = config.gated_checkpoint_path if config.use_reliability_gate else config.checkpoint_path
+    history_path = config.gated_history_path if config.use_reliability_gate else config.history_path
+
     epochs: int = 3 if TRIAL_RUN else config.epochs
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -184,6 +222,7 @@ def main() -> None:
     model = NKF(
         num_classes=num_classes,
         landmark_noise_ratio=config.landmark_noise_ratio,
+        use_reliability_gate=config.use_reliability_gate
     ).to(device)
 
     # The FAN is already frozen inside GlobalFeatureNet. Two parameter groups: pretrained backbone, new layers.
@@ -215,20 +254,20 @@ def main() -> None:
         epoch_start: float = time.time()
         train_loss, train_accuracy = train_one_epoch(
             model, train_loader, optimizer, criterion, device,
-            config.log_every_steps, use_sam, config.use_mixed_precision,
+            config.log_every_steps, use_sam, config.use_mixed_precision, config.gate_loss_weight,
         )
         scheduler.step()
 
         if (epoch + 1) % config.evaluate_every_epochs == 0 or epoch == epochs - 1:
-            last_validation_accuracy, _ = evaluate(model, validation_loader, device, num_classes, config.use_mixed_precision)
+            last_validation_accuracy, _, _, _, _, _, _ = evaluate(model, validation_loader, device, num_classes, config.use_mixed_precision)
             if last_validation_accuracy > best_validation_accuracy:
                 best_validation_accuracy = last_validation_accuracy
-                torch.save(model.state_dict(), config.checkpoint_path)
+                torch.save(model.state_dict(), checkpoint_path)
 
         history["train_loss"].append(train_loss)
         history["train_accuracy"].append(train_accuracy)
         history["validation_accuracy"].append(last_validation_accuracy)
-        Path(config.history_path).write_text(json.dumps(history))
+        Path(history_path).write_text(json.dumps(history))
 
         print(
             f"epoch {epoch + 1:3d}/{epochs} | {'SAM ' if use_sam else 'Adam'} | loss {train_loss:.4f} | "
@@ -239,11 +278,24 @@ def main() -> None:
             torch.cuda.reset_peak_memory_stats()
 
     # Report the test score once, from the best validation epoch
-    model.load_state_dict(torch.load(config.checkpoint_path, map_location=device))
-    test_accuracy, per_class_accuracy = evaluate(model, test_loader, device, num_classes, config.use_mixed_precision)
+    model.load_state_dict(torch.load(checkpoint_path, map_location=device))
+    test_accuracy, test_precision, per_class_precision, test_recall, per_class_recall, test_f1, per_class_f1 = evaluate(model, test_loader, device, len(class_names), config.use_mixed_precision)
     print(f"test accuracy: {test_accuracy:.4f}")
-    for class_name, accuracy in zip(class_names, per_class_accuracy):
-        print(f"  {class_name:10s} {accuracy:.3f}")
+    
+    # Precision grid
+    print(f"test precision: {test_precision:.4f}")
+    for class_name, precision in zip(class_names, per_class_precision):
+        print(f"  {class_name:10s} {precision:.3f}")
+    
+    # Recall grid
+    print(f"test recall: {test_recall:.4f}")
+    for class_name, recall in zip(class_names, per_class_recall):
+        print(f"  {class_name:10s} {recall:.3f}")
+    
+    # F1 grid
+    print(f"test f1: {test_f1:.4f}")
+    for class_name, f1 in zip(class_names, per_class_f1):
+        print(f"  {class_name:10s} {f1:.3f}")
 
 
 if __name__ == "__main__":

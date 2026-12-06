@@ -11,12 +11,19 @@ from app.augmentations import build_eval_transforms, IMAGENET_MEAN, IMAGENET_STD
 from app.globals import NASAL_BASE_INDEX
 
 DATASET_ROOT: str = r"data/FERPlus/images"
-CHECKPOINT_PATH: str = r"checkpoints/best_model.pth"
+NKF_CHECKPOINT: str = r"checkpoints/best_model_nkf_only.pth"
+GATED_CHECKPOINT: str = r"checkpoints/best_model_with_gate.pth"
 
 
 def load_trained_model(num_classes: int, device: torch.device) -> NKF:
     model = NKF(num_classes).to(device)
-    model.load_state_dict(torch.load(CHECKPOINT_PATH, map_location=device))
+    model.load_state_dict(torch.load(NKF_CHECKPOINT, map_location=device))
+    return model.eval()          # eval mode: no landmark noise, batch norm uses saved statistics
+
+
+def load_trained_gated_model(num_classes: int, device: torch.device) -> NKF:
+    model = NKF(num_classes, use_reliability_gate=True).to(device)
+    model.load_state_dict(torch.load(GATED_CHECKPOINT, map_location=device))
     return model.eval()          # eval mode: no landmark noise, batch norm uses saved statistics
 
 
@@ -58,12 +65,21 @@ def show_prediction(
 
 if __name__ == "__main__":
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
+    
     # Class names come from the folder names, in the same order the model was trained with
     class_names: list[str] = datasets.ImageFolder(f"{DATASET_ROOT}/train").classes
+    image_path: str = r"test.jpg"    # test image path
+
     model: NKF = load_trained_model(len(class_names), device)
 
-    image_path: str = r"test.jpg"    # test image path
+    image_tensor, probabilities, landmark_coordinates = predict_image(model, image_path, class_names, device)
+
+    for class_name, probability in sorted(zip(class_names, probabilities.tolist()), key=lambda pair: -pair[1]):
+        print(f"{class_name:10s} {probability:.3f}")
+    show_prediction(image_tensor, probabilities, landmark_coordinates, class_names)
+
+    model: NKF = load_trained_gated_model(len(class_names), device)
+
     image_tensor, probabilities, landmark_coordinates = predict_image(model, image_path, class_names, device)
 
     for class_name, probability in sorted(zip(class_names, probabilities.tolist()), key=lambda pair: -pair[1]):

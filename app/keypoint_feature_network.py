@@ -1,10 +1,11 @@
-from torch import Tensor, rand_like
+from torch import Tensor, rand_like, zeros
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import override
 from app.augmentations import IMAGE_SIZE
 from app.rkfa import RKFA
 from app.keypoint_classifier import KeypointClassifier
+from app.reliability_gate import ReliabilityGate
 
 
 def perturb_landmarks(landmark_coordinates: Tensor, max_offset: float) -> Tensor:
@@ -30,10 +31,12 @@ def sample_keypoint_features(
 class KeypointFeatureNetwork(nn.Module):
     """Keypoint sampling (Eq. 2-4) + RKFA (Eq. 5) + average pooling + classifier."""
 
-    def __init__(self, num_classes: int = 7, landmark_noise_ratio: float = 0.1) -> None:
+    def __init__(self, num_classes: int = 7, landmark_noise_ratio: float = 0.1, use_reliability_gate: bool = False) -> None:
         super().__init__()
         self.landmark_noise_ratio: float = landmark_noise_ratio
         self.rkfa: RKFA = RKFA(768)
+        self.gate: ReliabilityGate | None = ReliabilityGate(768, num_classes) if use_reliability_gate else None
+
         self.classifier: KeypointClassifier = KeypointClassifier(num_classes, 768)
 
     @override
@@ -44,5 +47,13 @@ class KeypointFeatureNetwork(nn.Module):
 
         keypoint_features: Tensor = sample_keypoint_features(global_features, sampling_points)  # (B,68,768)
         refined_features: Tensor = self.rkfa(keypoint_features)                                 # (B,68,768)
+        if self.gate is not None:
+            refined_features = self.gate(refined_features)
+        
         logits: Tensor = self.classifier(refined_features)                                      # (B,num_classes)
         return logits, refined_features
+
+    def gate_loss(self, labels: Tensor) -> Tensor:
+        if self.gate is None:
+            return zeros((), device=labels.device)
+        return self.gate.loss(labels)
