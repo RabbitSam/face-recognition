@@ -46,9 +46,11 @@ class KeypointFeatureNetwork(nn.Module):
             sampling_points = perturb_landmarks(sampling_points, self.landmark_noise_ratio * IMAGE_SIZE)
 
         keypoint_features: Tensor = sample_keypoint_features(global_features, sampling_points)  # (B,68,768)
-        refined_features: Tensor = self.rkfa(keypoint_features)                                 # (B,68,768)
+        refined_features: Tensor = keypoint_features
         if self.gate is not None:
-            refined_features = self.gate(refined_features)
+            refined_features = self.gate(keypoint_features)
+
+        refined_features: Tensor = self.rkfa(refined_features)                                 # (B,68,768)
         
         logits: Tensor = self.classifier(refined_features)                                      # (B,num_classes)
         return logits, refined_features

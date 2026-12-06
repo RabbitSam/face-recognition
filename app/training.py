@@ -27,7 +27,7 @@ class TrainingConfig:
     gated_checkpoint_path: str = r"checkpoints/best_model_with_gate.pth"
     gated_history_path: str = r"history/training_history_with_gate.json"
 
-    use_reliability_gate: bool = False
+    use_reliability_gate: bool = True
     gate_loss_weight: float = 0.1
 
     initial_learning_rate: float = 5e-6

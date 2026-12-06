@@ -4,6 +4,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.colors import TwoSlopeNorm
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -19,6 +20,8 @@ from app.keypoint_feature_network import perturb_landmarks
 from app.nkf import NKF
 from app.globals import NASAL_BASE_INDEX
 from app.augmentations import build_train_transforms, build_eval_transforms, IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
+from app.main import load_trained_model, load_trained_gated_model
+
 
 OUTPUT_DIRECTORY: Path = Path("figures")
 SHOW_FIGURES: bool = True
@@ -351,17 +354,114 @@ def plot_prediction_gallery(
         axis.set_title(f"true: {true_name}\npred: {predicted_name} ({confidence:.2f})", fontsize=8, color=title_color)
     save_figure(figure, "09_prediction_gallery.png")
 
+@torch.no_grad()
+def collect_gate_weights(
+    model: NKF, loader: DataLoader, device: torch.device, max_samples: int = 2000,
+) -> dict[str, Tensor]:
+    gate = model.keypoint_network.gate
+    if gate is None:
+        raise ValueError("This model was built with use_reliability_gate=False, so it has no gate weights.")
+    model.eval()
+    weight_list, landmark_list, label_list = [], [], []
+    image_sum: Tensor | None = None
+    samples_seen: int = 0
+
+    for image_batch, label_batch in loader:
+        _, _, landmark_coordinates = model(image_batch.to(device))
+        weight_list.append(gate.last_weights.float().cpu())                  # (B, 68)
+        landmark_list.append(landmark_coordinates.float().cpu())             # (B, 68, 2)
+        label_list.append(label_batch)
+        image_sum = image_batch.sum(dim=0) if image_sum is None else image_sum + image_batch.sum(dim=0)
+        samples_seen += len(label_batch)
+        if samples_seen >= max_samples:
+            break
+
+    return {
+        "weights": torch.cat(weight_list),
+        "landmarks": torch.cat(landmark_list),
+        "labels": torch.cat(label_list),
+        "mean_image": image_sum / samples_seen,
+    }
+
+
+def plot_gate_weights(collected: dict[str, Tensor], class_names: list[str]) -> None:
+    weights: np.ndarray = collected["weights"].numpy()                       # (N, 68)
+    labels: np.ndarray = collected["labels"].numpy()
+    mean_landmarks: np.ndarray = collected["landmarks"].mean(dim=0).numpy()  # (68, 2)
+    mean_weights: np.ndarray = weights.mean(axis=0)
+    std_weights: np.ndarray = weights.std(axis=0)
+
+    # ---- numbers to read before looking at the figure ----
+    print(f"weights over {len(weights)} images | min {weights.min():.3f} | max {weights.max():.3f} | std {weights.std():.3f}")
+    print(f"nasal base (index {NASAL_BASE_INDEX}) mean weight: {mean_weights[NASAL_BASE_INDEX]:.3f}")
+    for region_name, (indices, _) in LANDMARK_REGIONS.items():
+        print(f"  {region_name:6s} mean weight: {mean_weights[list(indices)].mean():.3f}")
+
+    figure = plt.figure(figsize=(15, 9))
+    grid = figure.add_gridspec(2, 2, height_ratios=[1, 1.15], hspace=0.35, wspace=0.25)
+
+    # ---- (a) mean weight per landmark ----
+    bar_axis = figure.add_subplot(grid[0, :])
+    bar_colors: list[str] = ["gray"] * 68
+    for _, (indices, color) in LANDMARK_REGIONS.items():
+        for index in indices:
+            bar_colors[index] = color
+    bar_axis.bar(range(68), mean_weights, yerr=std_weights, color=bar_colors, error_kw={"alpha": 0.35, "lw": 0.8})
+    bar_axis.axhline(1.0, color="black", linestyle="--", linewidth=0.8)
+    bar_axis.axvline(NASAL_BASE_INDEX, color="red", linestyle=":", linewidth=1.2)
+    bar_axis.text(NASAL_BASE_INDEX + 0.5, bar_axis.get_ylim()[1] * 0.97, "nasal base", color="red", fontsize=8, va="top")
+    bar_axis.set_xlabel("landmark index")
+    bar_axis.set_ylabel("gate weight (1.0 = neutral)")
+    bar_axis.set_title("Average gate weight per landmark (error bars = std across images)")
+    bar_axis.legend(
+        handles=[plt.Rectangle((0, 0), 1, 1, color=color) for _, (_, color) in LANDMARK_REGIONS.items()],
+        labels=list(LANDMARK_REGIONS.keys()), fontsize=8, ncol=5, loc="upper left",
+    )
+
+    # ---- (b) the same weights drawn on an average face ----
+    face_axis = figure.add_subplot(grid[1, 0])
+    face_axis.imshow(denormalize(collected["mean_image"]), alpha=0.6)
+    norm = TwoSlopeNorm(vcenter=1.0, vmin=min(mean_weights.min(), 0.99), vmax=max(mean_weights.max(), 1.01))
+    scatter = face_axis.scatter(mean_landmarks[:, 0], mean_landmarks[:, 1], c=mean_weights,
+                                cmap="coolwarm", norm=norm, s=70, edgecolors="black", linewidths=0.4)
+    face_axis.scatter(*mean_landmarks[NASAL_BASE_INDEX], s=130, facecolors="none", edgecolors="lime", linewidths=1.5)
+    figure.colorbar(scatter, ax=face_axis, fraction=0.046, label="mean gate weight")
+    face_axis.set_title("Gate weights on the average face (green ring = nasal base)")
+    face_axis.axis("off")
+
+    # ---- (c) region weight per expression class ----
+    heat_axis = figure.add_subplot(grid[1, 1])
+    region_names: list[str] = list(LANDMARK_REGIONS.keys())
+    table: np.ndarray = np.full((len(class_names), len(region_names)), np.nan)
+    for class_index in range(len(class_names)):
+        class_weights = weights[labels == class_index]
+        if len(class_weights) == 0:
+            continue
+        for column, (_, (indices, _)) in enumerate(LANDMARK_REGIONS.items()):
+            table[class_index, column] = class_weights[:, list(indices)].mean()
+    spread: float = max(np.nanmax(np.abs(table - 1.0)), 0.02)
+    image = heat_axis.imshow(table, cmap="coolwarm", vmin=1.0 - spread, vmax=1.0 + spread, aspect="auto")
+    for row in range(table.shape[0]):
+        for column in range(table.shape[1]):
+            if not np.isnan(table[row, column]):
+                heat_axis.text(column, row, f"{table[row, column]:.2f}", ha="center", va="center", fontsize=8)
+    heat_axis.set_xticks(range(len(region_names)), region_names)
+    heat_axis.set_yticks(range(len(class_names)), class_names)
+    heat_axis.set_title("Mean gate weight by region and expression")
+    figure.colorbar(image, ax=heat_axis, fraction=0.046)
+
+    save_figure(figure, "10_gate_weights.png")
+
 
 # ---------------- Run everything ----------------
 if __name__ == "__main__":
     dataset_root: str = r"data/FERPlus/images"
-    checkpoint_path: str | None = "checkpoints/best_model.pth"          # None to inspect an untrained model
-    history_path: str = "history/training_history.json"
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     test_dataset = datasets.ImageFolder(f"{dataset_root}/test", transform=build_eval_transforms())
     class_names: list[str] = test_dataset.classes
-    model: NKF = load_model(len(class_names), checkpoint_path, device)
+    model: NKF = load_trained_model(len(class_names), device)
+    gated_model: NKF = load_trained_gated_model(len(class_names), device)
 
     # Single-image views
     plot_augmentations(f"{dataset_root}/train", random_erasing_scale=(0.05, 0.05))
@@ -381,6 +481,15 @@ if __name__ == "__main__":
     plot_keypoint_tsne(collected, list(focus_landmarks.keys()), class_names)
     plot_confusion_and_per_class(collected, class_names)
     plot_prediction_gallery(model, test_dataset, device)
+    plot_gate_weights(gated_model, test_dataset, device)
 
+    history_path = "history/training_history_nkf_only.json"
+    gated_history_path = "history/training_history_with_gate.json"
     if Path(history_path).exists():
         plot_training_curves(history_path)
+    
+    if Path(gated_history_path).exists():
+        plot_training_curves(gated_history_path)
+    
+
+    
