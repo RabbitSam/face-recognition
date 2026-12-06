@@ -6,7 +6,7 @@ from torch.utils.data import DataLoader
 from torchvision import datasets
 
 
-from app.evaluate_test import TrainingConfig
+from app_test.evaluate_test import TrainingConfig
 from app.augmentations import build_eval_transforms
 from app.nkf import NKF
 from app.main import load_trained_model, load_trained_gated_model
