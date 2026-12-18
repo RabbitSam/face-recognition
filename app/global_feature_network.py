@@ -59,12 +59,11 @@ class FAN(nn.Module):
 
 # ---------------- Fusion (Equation 1) ----------------
 class GlobalFeatureNetwork(nn.Module):
-    def __init__(self, num_classes: int = 7, landmark_noise_range: float = 2.0) -> None:
+    def __init__(self, num_classes: int = 7) -> None:
         super().__init__()
         # Plain 3x3 convs: no BN, no activation
         self.bbn: BBN = BBN()
         self.fan: FAN = FAN()
-        self.landmark_noise_range: float = landmark_noise_range
 
         # FAN Freezing
         for parameter in self.fan.parameters():

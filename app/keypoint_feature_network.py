@@ -47,10 +47,12 @@ class KeypointFeatureNetwork(nn.Module):
 
         keypoint_features: Tensor = sample_keypoint_features(global_features, sampling_points)  # (B,68,768)
         refined_features: Tensor = keypoint_features
+        anchor: Tensor | None = None
         if self.gate is not None:
             refined_features = self.gate(keypoint_features)
+            anchor = refined_features.mean(dim=1, keepdim=True)
 
-        refined_features: Tensor = self.rkfa(refined_features)                                 # (B,68,768)
+        refined_features: Tensor = self.rkfa(refined_features, anchor)                                 # (B,68,768)
         
         logits: Tensor = self.classifier(refined_features)                                      # (B,num_classes)
         return logits, refined_features

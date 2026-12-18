@@ -13,11 +13,14 @@ class RKFA(nn.Module):
         self.attention_linear: nn.Linear = nn.Linear(feature_dim * 2, feature_dim)   # N x 2 x 768 -> N x 768
 
     @override
-    def forward(self, keypoint_features: Tensor) -> Tensor:     # (B, 68, 768)
+    def forward(self, keypoint_features: Tensor, anchor: Tensor | None = None) -> Tensor:     # (B, 68, 768)
         num_landmarks: int = keypoint_features.shape[1]
-        nasal_base_feature: Tensor = keypoint_features[
-            :, self.nasal_base_index : self.nasal_base_index + 1, :
-        ]                                                                       # (B, 1, 768)
+        if anchor is None:
+            nasal_base_feature: Tensor = keypoint_features[
+                :, self.nasal_base_index : self.nasal_base_index + 1, :
+            ]                                                                       # (B, 1, 768)
+        else:
+            nasal_base_feature: Tensor = anchor
         replicated_nasal_base: Tensor = nasal_base_feature.expand(-1, num_landmarks, -1)
         combined_features: Tensor = torch.cat(
             [replicated_nasal_base, keypoint_features], dim=2
