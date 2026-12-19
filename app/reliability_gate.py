@@ -41,9 +41,12 @@ class ReliabilityGate(nn.Module):
     def loss(self, labels: Tensor) -> Tensor:                  # labels: (B,) class indices
         batch_size, num_landmarks, num_classes = self.last_landmark_logits.shape
         log_variance: Tensor = self.last_log_variance.float()
-        landmark_cross_entropy: Tensor = F.cross_entropy(
-            self.last_landmark_logits.float().reshape(-1, num_classes),
-            labels.repeat_interleave(num_landmarks),
-            reduction="none",
-        ).view(batch_size, num_landmarks)
+        # landmark_cross_entropy: Tensor = F.cross_entropy(
+        #     self.last_landmark_logits.float().reshape(-1, num_classes),
+        #     labels.repeat_interleave(num_landmarks),
+        #     reduction="none",
+        # ).view(batch_size, num_landmarks)
+
+        log_p = F.log_softmax(self.last_landmark_logits.float(), dim=-1)   # (B, 68, C)
+        landmark_cross_entropy = -(labels.unsqueeze(1) * log_p).sum(dim=-1)                    # (B, 68) — soft CE per landmark
         return (torch.exp(-log_variance) * landmark_cross_entropy + log_variance).mean()

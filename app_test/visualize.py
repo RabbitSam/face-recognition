@@ -21,6 +21,7 @@ from app.nkf import NKF
 from app.globals import NASAL_BASE_INDEX
 from app.augmentations import build_train_transforms, build_eval_transforms, IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
 from app.main import load_trained_model, load_trained_gated_model
+from app.vote_dataset import FERPLUS_CLASSES, FERPlusVoteDataset
 
 
 OUTPUT_DIRECTORY: Path = Path("figures")
@@ -152,7 +153,7 @@ def plot_augmentations(train_directory: str, random_erasing_scale: tuple[float, 
 # ---------------- 2. Landmarks and the training-time noise ----------------
 @torch.no_grad()
 def plot_landmarks_and_noise(
-    model: NKF, dataset: datasets.ImageFolder, device: torch.device,
+    model: NKF, dataset: datasets.ImageFolder | FERPlusVoteDataset, device: torch.device,
     noise_ratios: tuple[float, ...] = (0.0, 0.05, 0.1, 0.5),
 ) -> None:
     image_tensor: Tensor = dataset[random.randrange(len(dataset))][0]
@@ -330,7 +331,7 @@ def plot_confusion_and_per_class(collected: dict[str, np.ndarray], class_names: 
 # ---------------- 9. Prediction gallery (correct and wrong) ----------------
 @torch.no_grad()
 def plot_prediction_gallery(
-    model: NKF, dataset: datasets.ImageFolder, device: torch.device, num_images: int = 10,
+    model: NKF, dataset: datasets.ImageFolder | FERPlusVoteDataset, device: torch.device, num_images: int = 10,
 ) -> None:
     model.eval()
     indices: list[int] = random.sample(range(len(dataset)), min(400, len(dataset)))
@@ -346,8 +347,10 @@ def plot_prediction_gallery(
 
     figure, axes = plt.subplots(2, (len(chosen) + 1) // 2, figsize=(3 * ((len(chosen) + 1) // 2), 7))
     for axis, position in zip(axes.flat, chosen):
-        true_name: str = dataset.classes[labels[position]]
-        predicted_name: str = dataset.classes[predictions[position]]
+        # true_name: str = dataset.classes[labels[position]]
+        # predicted_name: str = dataset.classes[predictions[position]]
+        true_name = FERPLUS_CLASSES[labels[position]]
+        predicted_name = FERPLUS_CLASSES[predictions[position]]
         confidence: float = probabilities[position, predictions[position]].item()
         title_color: str = "green" if position in right else "red"
         draw_landmarks(axis, image_batch[position], landmark_coordinates[position].cpu(), "")
@@ -458,8 +461,12 @@ if __name__ == "__main__":
     dataset_root: str = r"data/FERPlus/images"
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    test_dataset = datasets.ImageFolder(f"{dataset_root}/test", transform=build_eval_transforms())
-    class_names: list[str] = test_dataset.classes
+    # test_dataset = datasets.ImageFolder(f"{dataset_root}/test", transform=build_eval_transforms())
+    # class_names: list[str] = test_dataset.classes
+
+    test_dataset = FERPlusVoteDataset(dataset_root, r"data/FERPlus/fer2013new.csv", "test",
+                                    build_eval_transforms(), soft_labels=False)
+    class_names = FERPLUS_CLASSES
     model: NKF = load_trained_model(len(class_names), device)
     gated_model: NKF = load_trained_gated_model(len(class_names), device)
 

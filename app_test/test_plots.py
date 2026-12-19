@@ -7,6 +7,8 @@ from app.rkfa import NASAL_BASE_INDEX
 from torchvision import transforms, datasets
 import random
 
+from app.vote_dataset import FERPLUS_CLASSES, FERPlusVoteDataset
+
 
 IMAGE_SIZE = 112
 
@@ -43,7 +45,7 @@ def draw_landmarks(
 # ---------------- Plot 1: predicted landmarks on random images ----------------
 def plot_predicted_landmarks(
     face_alignment_network: FAN,
-    dataset: datasets.ImageFolder,
+    dataset: datasets.ImageFolder | FERPlusVoteDataset,
     num_images: int = 6,
     save_path: str | None = None,
 ) -> None:
@@ -68,7 +70,7 @@ def plot_predicted_landmarks(
 # ---------------- Plot 2: four interpretations of the raw output ----------------
 def compare_landmark_interpretations(
     face_alignment_network: FAN,
-    dataset: datasets.ImageFolder,
+    dataset: datasets.ImageFolder | FERPlusVoteDataset,
     image_index: int = 0,
     save_path: str | None = None,
 ) -> None:
@@ -101,10 +103,9 @@ def compare_landmark_interpretations(
 if __name__ == "__main__":
     face_alignment_network: FAN = FAN()
 
-    test_dataset: datasets.ImageFolder = datasets.ImageFolder(
-        r"data/FERPlus/images", transform=build_eval_transforms()
-    )
-    print(test_dataset.classes)
+    test_dataset = FERPlusVoteDataset(config.dataset_root, config.csv_path, "test",
+                                    build_eval_transforms(), soft_labels=False)
+    class_names = FERPLUS_CLASSES
 
     plot_predicted_landmarks(face_alignment_network, test_dataset, num_images=6)
     compare_landmark_interpretations(

@@ -7,10 +7,12 @@ import torch.nn as nn
 from torch import Tensor
 from torchvision import datasets
 
-from app.nkf import NKF      # adjust to your file
+from app.nkf import NKF      
 from app.augmentations import build_eval_transforms, IMAGE_SIZE
+from app.vote_dataset import FERPLUS_CLASSES, FERPlusVoteDataset
 
 DATASET_ROOT: str = r"data/FERPlus/images"
+CSV_PATH: str = r"data/FERPlus/fer2013new.csv"
 
 
 def report(name: str, passed: bool, detail: str = "") -> bool:
@@ -172,9 +174,14 @@ if __name__ == "__main__":
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("device:", device)
 
-    train_dataset = datasets.ImageFolder(f"{DATASET_ROOT}/train", transform=build_eval_transforms())
-    num_classes: int = len(train_dataset.classes)
-    print("classes:", train_dataset.classes)
+    # train_dataset = datasets.ImageFolder(f"{DATASET_ROOT}/train", transform=build_eval_transforms())
+    # num_classes: int = len(train_dataset.classes)
+    # print("classes:", train_dataset.classes)
+
+    train_dataset = FERPlusVoteDataset(DATASET_ROOT, CSV_PATH, "train",
+                                    build_eval_transforms(), soft_labels=False)
+    num_classes = len(FERPLUS_CLASSES)
+    print("classes:", FERPLUS_CLASSES)
 
     model: NKF = NKF(
         num_classes=num_classes,

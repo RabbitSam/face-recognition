@@ -9,6 +9,10 @@ from torchvision import datasets
 from app.nkf import NKF
 from app.augmentations import build_eval_transforms, IMAGENET_MEAN, IMAGENET_STD
 from app.globals import NASAL_BASE_INDEX
+from app.vote_dataset import FERPLUS_CLASSES
+
+from app.preprocess import PreprocessResult, preprocess_image, show_preprocessing
+from app.image_input import get_input_image
 
 DATASET_ROOT: str = r"data/FERPlus/images"
 NKF_CHECKPOINT: str = r"checkpoints/best_model_nkf_only.pth"
@@ -29,10 +33,12 @@ def load_trained_gated_model(num_classes: int, device: torch.device) -> NKF:
 
 @torch.no_grad()
 def predict_image(
-    model: NKF, image_path: str, class_names: list[str], device: torch.device
+    model: NKF, image_path: str | Image.Image, class_names: list[str], device: torch.device
 ) -> tuple[Tensor, Tensor, Tensor]:
-    pil_image: Image.Image = Image.open(image_path).convert("RGB")    # grayscale -> 3 channels
-    image_tensor: Tensor = build_eval_transforms()(pil_image)         # (3, 112, 112)
+    result: PreprocessResult = preprocess_image(image_path)          # detect, square crop, resize, lighting normalization
+    show_preprocessing(result)
+
+    image_tensor: Tensor = result.tensor          # (3, 112, 112)
     logits, _, landmark_coordinates = model(image_tensor.unsqueeze(0).to(device))   # add the batch dimension
     probabilities: Tensor = torch.softmax(logits, dim=1)[0].cpu()     # (num_classes,)
     return image_tensor, probabilities, landmark_coordinates[0].cpu()
@@ -67,8 +73,11 @@ if __name__ == "__main__":
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     # Class names come from the folder names, in the same order the model was trained with
-    class_names: list[str] = datasets.ImageFolder(f"{DATASET_ROOT}/train").classes
-    image_path: str = r"test.jpg"    # test image path
+    # class_names: list[str] = datasets.ImageFolder(f"{DATASET_ROOT}/train").classes
+    class_names = FERPLUS_CLASSES
+    image_path: str | None | Image.Image = get_input_image()
+    if image_path is None:
+        raise SystemExit("no image selected")
 
     model: NKF = load_trained_model(len(class_names), device)
 

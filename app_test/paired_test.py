@@ -6,6 +6,7 @@ from torch.utils.data import DataLoader
 from torchvision import datasets
 
 
+from app.vote_dataset import FERPLUS_CLASSES, FERPlusVoteDataset
 from app_test.evaluate_test import TrainingConfig
 from app.augmentations import build_eval_transforms
 from app.nkf import NKF
@@ -28,8 +29,12 @@ if __name__ == "__main__":
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    test_dataset = datasets.ImageFolder(f"{config.dataset_root}/test", transform=build_eval_transforms())
-    class_names: list[str] = test_dataset.classes
+    # test_dataset = datasets.ImageFolder(f"{config.dataset_root}/test", transform=build_eval_transforms())
+    # class_names: list[str] = test_dataset.classes
+
+    test_dataset = FERPlusVoteDataset(config.dataset_root, config.csv_path, "test",
+                                    build_eval_transforms(), soft_labels=False)
+    class_names = FERPLUS_CLASSES
     test_loader = DataLoader(test_dataset, batch_size=config.batch_size, num_workers=0)
 
     model_off: NKF = load_trained_model(len(class_names), device)

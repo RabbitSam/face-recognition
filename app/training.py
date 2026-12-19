@@ -13,6 +13,7 @@ from torchvision import datasets
 
 from app.augmentations import build_train_transforms, build_eval_transforms
 from app.nkf import NKF
+from app.vote_dataset import FERPlusVoteDataset, FERPLUS_CLASSES
 
 
 TRIAL_RUN: bool = False      # True: 3 epochs to check the loss goes down. False: the full run.
@@ -27,24 +28,35 @@ class TrainingConfig:
     gated_checkpoint_path: str = r"checkpoints/best_model_with_gate.pth"
     gated_history_path: str = r"history/training_history_with_gate.json"
 
-    use_reliability_gate: bool = True
+    use_reliability_gate: bool = False
     gate_loss_weight: float = 0.1
 
     initial_learning_rate: float = 5e-6
-    epochs: int = 40
+    epochs: int = 200
     batch_size: int = 64
     weight_decay: float = 1e-4
     learning_rate_decay: float = 0.98
     landmark_noise_ratio: float = 0.1                           # paper: 0.5 for FERPlus, 0.10 for RAF-DB
     random_erasing_scale: tuple[float, float] = (0.05, 0.05)    # RAF-DB: (0.02, 0.1)
     sam_rho: float = 0.05                                       # not given in the excerpt
-    sam_start_epoch: int = 35                                  # plain Adam before this epoch, SAM after. 10**9 = Adam only
+    sam_start_epoch: int = 0                                  # plain Adam before this epoch, SAM after. 10**9 = Adam only
     new_layer_lr_multiplier: float = 1.0                        # raise to 10-20 if the loss barely moves
     use_balanced_sampling: bool = False                         # the paper keeps the imbalance for FERPlus/RAF-DB
     use_mixed_precision: bool = True                            # bfloat16, needs an RTX 30-series GPU or newer
     evaluate_every_epochs: int = 1                              # raise to 2 or 3 to validate less often
     num_workers: int = 6
     log_every_steps: int = 20
+
+    csv_path: str = r"data/FERPlus/fer2013new.csv"
+    use_soft_labels: bool = True        # False = majority-vote labels, the same as your folders
+
+    patience: int = 15 # Number of epochs it will go through before stopping if no improvement.
+
+
+# --- For voted dataset
+class SoftTargetCrossEntropy(nn.Module):
+    def forward(self, logits: Tensor, soft_targets: Tensor) -> Tensor:
+        return -(soft_targets * torch.log_softmax(logits.float(), dim=1)).sum(dim=1).mean()
 
 
 # ---------------- SAM optimizer (two-step wrapper around a base optimizer) ----------------
@@ -89,11 +101,19 @@ class SAM(torch.optim.Optimizer):
 
 # ---------------- Data ----------------
 def build_loaders(config: TrainingConfig) -> tuple[DataLoader, DataLoader, DataLoader, list[str]]:
-    train_dataset = datasets.ImageFolder(
-        f"{config.dataset_root}/train", transform=build_train_transforms(config.random_erasing_scale)
-    )
-    validation_dataset = datasets.ImageFolder(f"{config.dataset_root}/validation", transform=build_eval_transforms())
-    test_dataset = datasets.ImageFolder(f"{config.dataset_root}/test", transform=build_eval_transforms())
+    # train_dataset = datasets.ImageFolder(
+    #     f"{config.dataset_root}/train", transform=build_train_transforms(config.random_erasing_scale)
+    # )
+    # validation_dataset = datasets.ImageFolder(f"{config.dataset_root}/validation", transform=build_eval_transforms())
+    # test_dataset = datasets.ImageFolder(f"{config.dataset_root}/test", transform=build_eval_transforms())
+
+
+    train_dataset = FERPlusVoteDataset(config.dataset_root, config.csv_path, "train",
+                                   build_train_transforms(config.random_erasing_scale), config.use_soft_labels)
+    validation_dataset = FERPlusVoteDataset(config.dataset_root, config.csv_path, "validation",
+                                            build_eval_transforms(), soft_labels=False)
+    test_dataset = FERPlusVoteDataset(config.dataset_root, config.csv_path, "test",
+                                    build_eval_transforms(), soft_labels=False)
 
     sampler = None
     if config.use_balanced_sampling:
@@ -111,7 +131,8 @@ def build_loaders(config: TrainingConfig) -> tuple[DataLoader, DataLoader, DataL
                                persistent_workers=workers > 0)
     validation_loader = DataLoader(validation_dataset, **evaluation_settings)
     test_loader = DataLoader(test_dataset, **evaluation_settings)
-    return train_loader, validation_loader, test_loader, train_dataset.classes
+    # return train_loader, validation_loader, test_loader, train_dataset.classes
+    return train_loader, validation_loader, test_loader, FERPLUS_CLASSES
 
 
 # ---------------- Train / evaluate ----------------
@@ -155,7 +176,8 @@ def train_one_epoch(
 
         # Log the main loss only, so runs with the gate on and off stay comparable
         total_main_loss += main_loss.item() * image_batch.size(0)
-        correct_predictions += (logits.argmax(dim=1) == label_batch).sum().item()
+        hard_labels: Tensor = label_batch.argmax(dim=1) if label_batch.ndim == 2 else label_batch
+        correct_predictions += (logits.argmax(dim=1) == hard_labels).sum().item()
         samples_seen += image_batch.size(0)
         if step % log_every_steps == 0:
             print(f"    step {step:4d}/{len(loader)} | loss {main_loss.item():.4f}")
@@ -242,11 +264,13 @@ def main() -> None:
         torch.optim.Adam, rho=config.sam_rho, lr=config.initial_learning_rate, weight_decay=config.weight_decay,
     )
     scheduler = ExponentialLR(optimizer.base_optimizer, gamma=config.learning_rate_decay)
-    criterion = nn.CrossEntropyLoss()
+    criterion = SoftTargetCrossEntropy() if config.use_soft_labels else nn.CrossEntropyLoss()
 
     history: dict[str, list[float]] = {"train_loss": [], "train_accuracy": [], "validation_accuracy": []}
     best_validation_accuracy: float = 0.0
     last_validation_accuracy: float = 0.0
+
+    epochs_without_improvement: int = 0
 
     for epoch in range(epochs):
         use_sam: bool = epoch >= config.sam_start_epoch
@@ -265,6 +289,9 @@ def main() -> None:
             if last_validation_accuracy > best_validation_accuracy:
                 best_validation_accuracy = last_validation_accuracy
                 torch.save(model.state_dict(), checkpoint_path)
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += config.evaluate_every_epochs
 
         history["train_loss"].append(train_loss)
         history["train_accuracy"].append(train_accuracy)
@@ -278,6 +305,10 @@ def main() -> None:
         if device.type == "cuda":
             print(f"    peak GPU memory: {torch.cuda.max_memory_allocated() / 1e9:.1f} GB")
             torch.cuda.reset_peak_memory_stats()
+        
+        if epochs_without_improvement >= config.patience:
+            print(f"No improvement for {config.patience} epochs, stopping early.")
+            break
 
     # Report the test score once, from the best validation epoch
     model.load_state_dict(torch.load(checkpoint_path, map_location=device))
