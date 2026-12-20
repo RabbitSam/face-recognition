@@ -28,7 +28,7 @@ class ReliabilityGate(nn.Module):
     @override
     def forward(self, features: Tensor) -> Tensor:             # (B, 68, 768)
         detached_features: Tensor = features.detach()
-        log_variance: Tensor = self.log_variance_head(detached_features).squeeze(-1)
+        log_variance: Tensor = self.log_variance_head(detached_features).squeeze(-1) # (B, 68, 1) out
         log_variance = log_variance.clamp(self.min_log_variance, self.max_log_variance)    # (B, 68)
         precision: Tensor = torch.exp(-log_variance)
         weights: Tensor = precision / precision.mean(dim=1, keepdim=True)    # mean 1 over the landmarks
@@ -39,7 +39,7 @@ class ReliabilityGate(nn.Module):
         return features * weights.unsqueeze(-1)
 
     def loss(self, labels: Tensor) -> Tensor:                  # labels: (B,) class indices
-        batch_size, num_landmarks, num_classes = self.last_landmark_logits.shape
+        # batch_size, num_landmarks, num_classes = self.last_landmark_logits.shape
         log_variance: Tensor = self.last_log_variance.float()
         # landmark_cross_entropy: Tensor = F.cross_entropy(
         #     self.last_landmark_logits.float().reshape(-1, num_classes),

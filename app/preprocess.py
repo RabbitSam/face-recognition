@@ -63,11 +63,11 @@ def normalize_lighting(face_gray: np.ndarray, clip_limit: float = 2.0, tile_grid
 
 def preprocess_image(
     source: str | Image.Image,
-    use_lighting_normalization: bool = False,
+    use_lighting_normalization: bool = True,
     margin_ratio: float = 0.0,
     skip_detection: bool = False,        # True for images that are already tight face crops (FERPlus)
     smoothing_sigma: float = 0.0,
-    additional_steps: bool = False
+    additional_steps: bool = True
 ) -> PreprocessResult:
     pil_image: Image.Image = Image.open(source) if isinstance(source, str) else source
     original_rgb: np.ndarray = np.array(pil_image.convert("RGB"))
