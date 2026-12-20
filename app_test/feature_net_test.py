@@ -55,10 +55,10 @@ def compare_variants(alignment, image_path: str | Image.Image, device: torch.dev
         color_crop, _ = crop_at(rgb, center_x, center_y, side)
         gray_crop, _ = crop_at(gray, center_x, center_y, side)
         variants += [(f"color, margin {margin}", color_crop), (f"gray, margin {margin}", gray_crop)]
-        if margin == 0.1:
+        if margin == 0.0:
             variants.append(("gray + CLAHE", normalize_lighting(gray_crop)))
-            variants.append(("gray + blur + CLAHE", normalize_lighting(cv2.GaussianBlur(gray_crop, (0, 0), 1.0))))
             variants.append(("gray + blur", cv2.GaussianBlur(gray_crop, (3, 3), 1.2)))
+            variants.append(("gray + blur + CLAHE", normalize_lighting(cv2.GaussianBlur(gray_crop, (0, 0), 1.0))))
 
     figure, axes = plt.subplots(2, 5, figsize=(16, 8.5))
     for axis, (name, crop) in zip(axes.flat, variants):
