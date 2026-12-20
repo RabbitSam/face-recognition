@@ -18,8 +18,8 @@ from torchvision import datasets
 # Adjust these imports to wherever your code lives
 from app.keypoint_feature_network import perturb_landmarks
 from app.nkf import NKF
-from app.globals import NASAL_BASE_INDEX
-from app.augmentations import build_train_transforms, build_eval_transforms, IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
+from app.globals import NASAL_BASE_INDEX, IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
+from app.augmentations import build_train_transforms, build_eval_transforms
 from app.main import load_trained_model, load_trained_gated_model
 from app.vote_dataset import FERPLUS_CLASSES, FERPlusVoteDataset
 

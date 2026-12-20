@@ -1,9 +1,8 @@
 import matplotlib.pyplot as plt
 import torch
 from torch import Tensor
-from app.augmentations import IMAGENET_MEAN, IMAGENET_STD
+from app.globals import IMAGENET_MEAN, IMAGENET_STD, NASAL_BASE_INDEX
 from app.global_feature_network import FAN
-from app.rkfa import NASAL_BASE_INDEX
 from torchvision import transforms, datasets
 import random
 

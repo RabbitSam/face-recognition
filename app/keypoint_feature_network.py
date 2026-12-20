@@ -2,7 +2,7 @@ from torch import Tensor, rand_like, zeros
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import override
-from app.augmentations import IMAGE_SIZE
+from app.globals import IMAGE_SIZE
 from app.rkfa import RKFA
 from app.keypoint_classifier import KeypointClassifier
 from app.reliability_gate import ReliabilityGate

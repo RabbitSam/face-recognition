@@ -5,8 +5,9 @@ import numpy as np
 import torch
 from PIL import Image
 from torch import Tensor
+import matplotlib.pyplot as plt
 
-from app.augmentations import IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
+from app.globals import IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
 
 FaceBox = tuple[int, int, int, int]      # x, y, width, height
 
@@ -21,6 +22,7 @@ class PreprocessResult:
     original_rgb: np.ndarray             # the input image
     cropped_gray: np.ndarray             # 112x112 square face crop, before lighting normalization
     normalized_gray: np.ndarray          # 112x112 after lighting normalization
+    smoothed_gray: np.ndarray            # 112x112 after Gaussian blur
 
 
 def detect_largest_face(gray_image: np.ndarray) -> FaceBox | None:
@@ -61,9 +63,11 @@ def normalize_lighting(face_gray: np.ndarray, clip_limit: float = 2.0, tile_grid
 
 def preprocess_image(
     source: str | Image.Image,
-    use_lighting_normalization: bool = True,
-    margin_ratio: float = 0.1,
+    use_lighting_normalization: bool = False,
+    margin_ratio: float = 0.0,
     skip_detection: bool = False,        # True for images that are already tight face crops (FERPlus)
+    smoothing_sigma: float = 0.0,
+    additional_steps: bool = False
 ) -> PreprocessResult:
     pil_image: Image.Image = Image.open(source) if isinstance(source, str) else source
     original_rgb: np.ndarray = np.array(pil_image.convert("RGB"))
@@ -79,9 +83,14 @@ def preprocess_image(
 
     interpolation: int = cv2.INTER_AREA if square.shape[0] > IMAGE_SIZE else cv2.INTER_LINEAR
     cropped_gray: np.ndarray = cv2.resize(square, (IMAGE_SIZE, IMAGE_SIZE), interpolation=interpolation)
-    normalized_gray: np.ndarray = normalize_lighting(cropped_gray) if use_lighting_normalization else cropped_gray
 
-    face_rgb: np.ndarray = np.stack([normalized_gray] * 3, axis=-1)            # gray -> 3 channels, as in training
+    normalized_gray = cropped_gray
+    smoothed_gray = cropped_gray 
+    if additional_steps:
+        normalized_gray: np.ndarray = normalize_lighting(cropped_gray) if use_lighting_normalization else cropped_gray
+        smoothed_gray: np.ndarray = cv2.GaussianBlur(normalized_gray, (3, 3), smoothing_sigma)
+
+    face_rgb: np.ndarray = np.stack([smoothed_gray] * 3, axis=-1)            # gray -> 3 channels, as in training
     tensor: Tensor = torch.from_numpy(face_rgb).permute(2, 0, 1).float() / 255.0
     mean: Tensor = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
     std: Tensor = torch.tensor(IMAGENET_STD).view(3, 1, 1)
@@ -92,22 +101,24 @@ def preprocess_image(
         original_rgb=original_rgb,
         cropped_gray=cropped_gray,
         normalized_gray=normalized_gray,
+        smoothed_gray=smoothed_gray,
     )
 
 
 def show_preprocessing(result: PreprocessResult) -> None:
-    import matplotlib.pyplot as plt
-    figure, axes = plt.subplots(1, 3, figsize=(11, 4))
-    axes[0].imshow(result.original_rgb)
+    figure, axes = plt.subplots(2, 2, figsize=(15, 8))
+    axes[0, 0].imshow(result.original_rgb)
     if result.face_box is not None:
         x, y, width, height = result.face_box
-        axes[0].add_patch(plt.Rectangle((x, y), width, height, fill=False, edgecolor="lime", linewidth=2))
-    axes[0].set_title("input + detected face" if result.face_found else "input (no face found)")
-    axes[1].imshow(result.cropped_gray, cmap="gray", vmin=0, vmax=255)
-    axes[1].set_title("square crop, 112x112")
-    axes[2].imshow(result.normalized_gray, cmap="gray", vmin=0, vmax=255)
-    axes[2].set_title("after lighting normalization")
-    for axis in axes:
+        axes[0, 0].add_patch(plt.Rectangle((x, y), width, height, fill=False, edgecolor="lime", linewidth=2))
+    axes[0, 0].set_title("input + detected face" if result.face_found else "input (no face found)")
+    axes[0, 1].imshow(result.cropped_gray, cmap="gray", vmin=0, vmax=255)
+    axes[0, 1].set_title("square crop, 112x112")
+    axes[1, 0].imshow(result.normalized_gray, cmap="gray", vmin=0, vmax=255)
+    axes[1, 0].set_title("after lighting normalization")
+    axes[1, 1].imshow(result.smoothed_gray, cmap="gray", vmin=0, vmax=255)
+    axes[1, 1].set_title("after Gaussian blur")
+    for axis in axes.flat:
         axis.axis("off")
     plt.tight_layout()
     plt.show()

@@ -4,10 +4,7 @@ import random
 import numpy as np
 from PIL import Image
 from torchvision import transforms
-
-IMAGE_SIZE: int = 112
-IMAGENET_MEAN: list[float] = [0.485, 0.456, 0.406]   # check against POSTER's transforms
-IMAGENET_STD: list[float] = [0.229, 0.224, 0.225]
+from app.globals import IMAGE_SIZE, IMAGENET_MEAN, IMAGENET_STD
 
 
 # Module-level classes (not lambdas) so DataLoader workers on Windows can pickle them

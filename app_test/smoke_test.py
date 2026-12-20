@@ -8,8 +8,9 @@ from torch import Tensor
 from torchvision import datasets
 
 from app.nkf import NKF      
-from app.augmentations import build_eval_transforms, IMAGE_SIZE
+from app.augmentations import build_eval_transforms
 from app.vote_dataset import FERPLUS_CLASSES, FERPlusVoteDataset
+from app.globals import IMAGE_SIZE
 
 DATASET_ROOT: str = r"data/FERPlus/images"
 CSV_PATH: str = r"data/FERPlus/fer2013new.csv"

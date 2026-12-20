@@ -48,8 +48,10 @@ class FAN(nn.Module):
         hidden = network.conv2_dw(network.conv1(image_batch))
         hidden = network.conv_3(network.conv_23(hidden))
         hidden = network.conv_34(hidden)
+
         stage1_features: Tensor = network.conv_4(hidden)                      # (B, 128, 14, 14)
         hidden = network.conv_5(network.conv_45(stage1_features))
+        
         stage2_features: Tensor = network.conv_6_sep(hidden)                  # (B, 512, 7, 7)
         raw_landmarks: Tensor = network.output_layer(stage2_features)              # (B, 136)
         landmark_coords: Tensor = raw_landmarks.view(-1, 68, 2) * self.image_size  # (B, 68, 2) [0, 1]
