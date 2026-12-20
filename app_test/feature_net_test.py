@@ -78,5 +78,6 @@ if __name__ == "__main__":
         raise SystemExit("no image selected")
 
     class_names = FERPLUS_CLASSES
-    model = load_trained_model(len(class_names), torch.device("cuda"))
-    compare_variants(model.global_network.fan, image_path, torch.device("cuda"))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = load_trained_model(len(class_names), torch.device(device))
+    compare_variants(model.global_network.fan, image_path, torch.device(device))
