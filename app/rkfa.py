@@ -27,3 +27,9 @@ class RKFA(nn.Module):
         )                                                                       # (B, 68, 1536)
         attention_weights: Tensor = torch.softmax(self.attention_linear(combined_features), dim=1)
         return keypoint_features * attention_weights + keypoint_features        # residual: F_K*(1 + weights)
+
+
+if __name__ == "__main__":
+    rkfa = RKFA()
+    x = torch.randn(2, 68, 768)
+    print(torch.allclose(rkfa(x), rkfa(x, anchor=torch.randn(2, 1, 768)), atol=1e-6))
